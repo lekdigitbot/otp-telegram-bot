@@ -513,18 +513,28 @@ async def process_incoming_otp(otp_identifier, phone, body, raw_otp=""):
             await bot.send_message(uid, f"🌐 <b>OTP Received ({srv} - {cntry})!</b>\n📱 <code>{html.escape(prefix + str(disp_phone))}</code>\n🔑 Code: <code>{html.escape(otp_code)}</code>", parse_mode="HTML")
         except Exception: pass
 
+PROVIDER_CACHE = {"data": [], "last_fetch": 0}
+SEEN_OTPS = set()
+
+async def get_cached_providers():
+    now = asyncio.get_event_loop().time()
+    if now - PROVIDER_CACHE["last_fetch"] > 60:
+        PROVIDER_CACHE["data"] = await asyncio.to_thread(db, "SELECT name, base_url, api_key FROM providers", fetch="all") or []
+        PROVIDER_CACHE["last_fetch"] = now
+    return PROVIDER_CACHE["data"]
+
 async def poll_traffic():
     while True:
         try:
             if http_session and not http_session.closed:
-                providers = await asyncio.to_thread(db, "SELECT name, base_url, api_key FROM providers", fetch="all") or []
+                providers = await get_cached_providers()
                 for prov_name, base_url, api_key in providers:
                     try:
                         url_lower = base_url.lower()
                         if "iprn" in url_lower:
                             endpoint, headers = f"{base_url}/edr", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
                         else:
-                            endpoint, headers = f"{base_url}/traffic?page=1&limit=50&pageSize=50", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+                            endpoint, headers = f"{base_url}/traffic?page=1&limit=20&pageSize=20", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
 
                         async with http_session.get(endpoint, headers=headers) as r:
                             if r.status == 200:
@@ -537,10 +547,18 @@ async def poll_traffic():
                                     if not phone or not body: continue
                                     unique_str = f"{prov_name.lower()}_{phone}_{body.strip()}"
                                     mid = hashlib.md5(unique_str.encode()).hexdigest()
+
+                                    # Skip OTPs already seen in this session so Neon isn't queried for old rows
+                                    if mid in SEEN_OTPS:
+                                        continue
+                                    SEEN_OTPS.add(mid)
+                                    if len(SEEN_OTPS) > 2000:
+                                        SEEN_OTPS.clear()
+
                                     await process_incoming_otp(otp_identifier=mid, phone=phone, body=body, raw_otp=raw_otp)
                     except Exception: pass
         except Exception: pass
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(3.0)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
