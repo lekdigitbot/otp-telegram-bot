@@ -518,10 +518,12 @@ SEEN_OTPS = set()
 
 async def get_cached_providers():
     now = asyncio.get_event_loop().time()
-    if now - PROVIDER_CACHE["last_fetch"] > 60:
+    # Refresh every 600s (10 min) so Neon can suspend after 2 min of inactivity when idle
+    if now - PROVIDER_CACHE["last_fetch"] > 600:
         PROVIDER_CACHE["data"] = await asyncio.to_thread(db, "SELECT name, base_url, api_key FROM providers", fetch="all") or []
         PROVIDER_CACHE["last_fetch"] = now
     return PROVIDER_CACHE["data"]
+
 
 async def poll_traffic():
     while True:
