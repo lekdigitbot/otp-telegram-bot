@@ -531,20 +531,30 @@ async def get_cached_providers():
         PROVIDER_CACHE["last_fetch"] = now
     return PROVIDER_CACHE["data"]
 
+IVAS_LAST_POLL = 0
 
 async def poll_traffic():
+    global IVAS_LAST_POLL
     while True:
         try:
             if http_session and not http_session.closed:
                 providers = await get_cached_providers()
+                now = asyncio.get_event_loop().time()
                 for prov_name, base_url, api_key in providers:
                     try:
                         url_lower = base_url.lower()
-                        if "iprn" in url_lower:
-                            endpoint, headers = f"{base_url}/edr", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+                        is_ivas = ("ivasms.com/api/v1" in url_lower or prov_name.lower() == "ivas")
+                        if is_ivas:
+                            if now - IVAS_LAST_POLL < 15:
+                                continue
+                            IVAS_LAST_POLL = now
+                            endpoint = f"{base_url}/messages?per_page=50"
+                        elif "iprn" in url_lower:
+                            endpoint = f"{base_url}/edr"
                         else:
-                            endpoint, headers = f"{base_url}/traffic?page=1&limit=20&pageSize=20", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+                            endpoint = f"{base_url}/traffic?page=1&limit=20&pageSize=20"
 
+                        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
                         async with http_session.get(endpoint, headers=headers) as r:
                             if r.status == 200:
                                 res_json = await r.json()
@@ -553,11 +563,11 @@ async def poll_traffic():
                                     phone = str(item.get("destinationNumber") or item.get("phone") or item.get("number") or item.get("b_number") or "")
                                     body = str(item.get("messageBody") or item.get("message") or item.get("text") or item.get("body") or "")
                                     raw_otp = str(item.get("otp") or item.get("code") or "")
+                                    received_at = str(item.get("received_at") or "")
                                     if not phone or not body: continue
-                                    unique_str = f"{prov_name.lower()}_{phone}_{body.strip()}"
+                                    unique_str = f"{prov_name.lower()}_{phone}_{received_at}_{body.strip()}"
                                     mid = hashlib.md5(unique_str.encode()).hexdigest()
 
-                                    # Skip OTPs already seen in this session so Neon isn't queried for old rows
                                     if mid in SEEN_OTPS:
                                         continue
                                     SEEN_OTPS.add(mid)
@@ -568,7 +578,7 @@ async def poll_traffic():
                     except Exception: pass
         except Exception: pass
         await asyncio.sleep(3.0)
-
+    
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global http_session; http_session = aiohttp.ClientSession()
