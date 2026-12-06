@@ -216,6 +216,7 @@ async def add_provider_h(m: Message):
     try:
         q = "INSERT INTO providers (name, base_url, api_key) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, api_key = EXCLUDED.api_key" if use_pg else "INSERT OR REPLACE INTO providers (name, base_url, api_key) VALUES (?, ?, ?)"
         db(q, (name, base_url, api_key), commit=True)
+        PROVIDER_CACHE["last_fetch"] = 0
         await m.answer(f"✅ Provider <b>{name}</b> added/updated!", parse_mode="HTML")
     except Exception as e:
         await m.answer(f"❌ Error: {e}", parse_mode="HTML")
@@ -235,9 +236,12 @@ async def del_provider_h(m: Message):
     if len(parts) < 2: return await m.answer("⚠️ Usage: <code>/delprovider Name</code>", parse_mode="HTML")
     name = parts[1].capitalize()
     cnt = db("DELETE FROM providers WHERE name = ?", (name,), fetch="rowcount", commit=True)
-    if cnt: await m.answer(f"✅ Provider <b>{name}</b> deleted.", parse_mode="HTML")
-    else: await m.answer(f"❌ Provider <b>{name}</b> not found.", parse_mode="HTML")
-
+    if cnt:
+        PROVIDER_CACHE["last_fetch"] = 0
+        await m.answer(f"✅ Provider <b>{name}</b> deleted.", parse_mode="HTML")
+    else:
+        await m.answer(f"❌ Provider <b>{name}</b> not found.", parse_mode="HTML")
+        
 @dp.message(F.text.startswith("/addnumber"))
 async def add_num(m: Message):
     if m.from_user.id != ADMIN_ID: return
@@ -402,10 +406,13 @@ async def traffic_h(m: Message):
     for prov_name, base_url, api_key in providers:
         try:
             url_lower = base_url.lower()
-            if "iprn" in url_lower:
-                endpoint, headers = f"{base_url}/edr", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+            headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+            if "ivasms.com/api/v1" in url_lower or prov_name.lower() == "ivas":
+                endpoint = f"{base_url}/messages?per_page=20"
+            elif "iprn" in url_lower:
+                endpoint = f"{base_url}/edr"
             else:
-                endpoint, headers = f"{base_url}/traffic?page=1&limit=20&pageSize=20", {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+                endpoint = f"{base_url}/traffic?page=1&limit=20&pageSize=20"
 
             async with http_session.get(endpoint, headers=headers) as r:
                 if r.status == 200:
@@ -425,7 +432,7 @@ async def traffic_h(m: Message):
         for i in combined_rows[:5]
     ])
     await m.answer(txt if combined_rows else "No traffic.", reply_markup=main_menu(), parse_mode="HTML")
-
+    
 @dp.message(F.text == "💰 BALANCE")
 async def bal_h(m: Message):
     row = db("SELECT balance FROM balances WHERE user_id = ?", (m.from_user.id,), fetch="one")
