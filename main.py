@@ -73,16 +73,18 @@ def get_user_cc_status(uid):
     row = db("SELECT country_code_on FROM user_settings WHERE user_id = ?", (uid,), fetch="one")
     return row[0] if row else 1
 
-def format_phone_display(phone_str, cc_on):
+def format_phone_display(phone_str, cc_on, country_code=""):
     clean = re.sub(r"\D", "", str(phone_str))
     if not clean: return phone_str
     if cc_on: return clean
-    else:
-        if len(clean) > 10:
-            for prefix_len in [3, 2, 1]:
-                if len(clean) > prefix_len + 7: return clean[prefix_len:]
-        return clean
-
+    try:
+        trim = int(str(country_code or "").strip())
+    except ValueError:
+        trim = 0
+    if trim > 0 and len(clean) > trim:
+        return clean[trim:]
+    return clean[len(clean) - 10:] if len(clean) > 10 else clean
+    
 def main_menu(): 
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="📱 GET NUMBER", style="primary"), KeyboardButton(text="🔴 LIVE TRAFFIC", style="primary")], 
@@ -152,18 +154,20 @@ async def process_upload_details(m: Message, state: FSMContext):
     if len(parts) < 2:
         return await m.answer("⚠️ Invalid format! Send Service and Country, e.g., <code>Discord Haiti 0.0065</code>", parse_mode="HTML")
     
-    srv, cntry = parts[0].capitalize(), parts[1].capitalize()
+        srv, cntry = parts[0].capitalize(), parts[1].capitalize()
     rate = float(parts[2]) if len(parts) >= 3 and re.sub(r"[^\d.]", "", parts[2]) else DEFAULT_OTP_RATE
-    
-    await state.update_data(srv=srv, cntry=cntry, rate=rate)
-    await state.set_state(UploadFileState.waiting_for_file)
-    await m.answer(f"✅ Target set: <b>{srv} ({cntry}) at ${rate:.4f}</b>\n\n📂 <b>Step 2/2:</b> Now upload or send your numbers file (.txt or .csv)!", parse_mode="HTML")
+    cc_len = int(re.sub(r"\D", "", parts[3])) if len(parts) >= 4 and re.sub(r"\D", "", parts[3]) else 0
 
+    await state.update_data(srv=srv, cntry=cntry, rate=rate, cc_len=cc_len)
+    await state.set_state(UploadFileState.waiting_for_file)
+    cc_label = f" | Strip first <code>{cc_len}</code>" if cc_len else ""
+    await m.answer(f"✅ Target set: <b>{srv} ({cntry}) at ${rate:.4f}</b>{cc_label}\n\n📂 <b>Step 2/2:</b> Now send your numbers file (.txt or .csv).", parse_mode="HTML")
+    
 @dp.message(UploadFileState.waiting_for_file, F.document)
 async def process_upload_document(m: Message, state: FSMContext):
     if m.from_user.id != ADMIN_ID: return
-    data = await state.get_data()
-    srv, cntry, rate = data.get("srv"), data.get("cntry"), data.get("rate", DEFAULT_OTP_RATE)
+        data = await state.get_data()
+    srv, cntry, rate, cc_len = data.get("srv"), data.get("cntry"), data.get("rate", DEFAULT_OTP_RATE), int(data.get("cc_len") or 0)
     await state.clear()
 
     try:
