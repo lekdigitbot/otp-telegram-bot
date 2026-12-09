@@ -148,16 +148,16 @@ async def broadcast_new_stock(srv, cntry, added, rate):
 async def start_upload_file(m: Message, state: FSMContext):
     if m.from_user.id != ADMIN_ID: return
     await state.set_state(UploadFileState.waiting_for_details)
-    await m.answer("📂 <b>Step 1/2:</b> Send the Service, Country, and Rate.\nExample: <code>Discord Haiti 0.0065</code>", parse_mode="HTML")
+    await m.answer("📂 <b>Step 1/2:</b> Send the Service, Country, and Rate.\nExample: <code>Discord Haiti 0.0065 3</code>", parse_mode="HTML")
 
 @dp.message(UploadFileState.waiting_for_details)
 async def process_upload_details(m: Message, state: FSMContext):
     if m.from_user.id != ADMIN_ID: return
     parts = m.text.strip().split()
     if len(parts) < 2:
-        return await m.answer("⚠️ Invalid format! Send Service and Country, e.g., <code>Discord Haiti 0.0065</code>", parse_mode="HTML")
+        return await m.answer("⚠️ Invalid format! Send Service and Country, e.g., <code>Discord Haiti 0.0065 3</code>", parse_mode="HTML")
     
-        srv, cntry = parts[0].capitalize(), parts[1].capitalize()
+    srv, cntry = parts[0].capitalize(), parts[1].capitalize()
     rate = float(parts[2]) if len(parts) >= 3 and re.sub(r"[^\d.]", "", parts[2]) else DEFAULT_OTP_RATE
     cc_len = int(re.sub(r"\D", "", parts[3])) if len(parts) >= 4 and re.sub(r"\D", "", parts[3]) else 0
 
@@ -181,7 +181,7 @@ async def process_upload_document(m: Message, state: FSMContext):
         return await m.answer(f"❌ Failed to download file: {e}")
 
     nums = [re.sub(r"\D", "", l) for l in content.splitlines() if re.sub(r"\D", "", l.strip())]
-        q = "INSERT INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?) ON CONFLICT (phone_number) DO NOTHING" if use_pg else "INSERT OR IGNORE INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?)"
+    q = "INSERT INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?) ON CONFLICT (phone_number) DO NOTHING" if use_pg else "INSERT OR IGNORE INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?)"
     cc_str = str(cc_len) if cc_len > 0 else ""
     params = [(srv, cntry, rate, n, cc_str) for n in nums if len(n) >= 5]
     
@@ -317,19 +317,20 @@ async def srv_sel(c: CallbackQuery):
 async def num_assign(c: CallbackQuery):
     if not await check_user_joined(c.from_user.id): return await c.message.answer("⚠️ Access Restricted!", reply_markup=force_join_kb(), parse_mode="HTML")
     _, srv, cntry = c.data.split("_", 2)
-    rows = db(f"SELECT phone_number, rate FROM stock WHERE service = ? AND country = ? LIMIT {ASSIGN_COUNT}", (srv, cntry), fetch="all") or []
+    rows = db(f"SELECT phone_number, rate, country_code FROM stock WHERE service = ? AND country = ? LIMIT {ASSIGN_COUNT}", (srv, cntry), fetch="all") or []
     if len(rows) < ASSIGN_COUNT: return await c.answer("⚠️ Out of stock for selected country!", show_alert=True)
     
-    nums, rate = [r[0] for r in rows], rows[0][1]
-    for n in nums:
+    rate = rows[0][1]
+    for n, r_rate, r_cc in rows:
+        cc_val = r_cc or ""
         db("DELETE FROM stock WHERE phone_number = ?", (n,), commit=True)
-        q = "INSERT INTO assignments (phone_number, user_id, service, country, rate) VALUES (?, ?, ?, ?, ?) ON CONFLICT (phone_number) DO UPDATE SET user_id=EXCLUDED.user_id, service=EXCLUDED.service, country=EXCLUDED.country, rate=EXCLUDED.rate" if use_pg else "INSERT OR REPLACE INTO assignments (phone_number, user_id, service, country, rate) VALUES (?, ?, ?, ?, ?)"
-        db(q, (n, c.from_user.id, srv, cntry, rate), commit=True)
+        q = "INSERT INTO assignments (phone_number, user_id, service, country, rate, country_code) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (phone_number) DO UPDATE SET user_id=EXCLUDED.user_id, service=EXCLUDED.service, country=EXCLUDED.country, rate=EXCLUDED.rate, country_code=EXCLUDED.country_code" if use_pg else "INSERT OR REPLACE INTO assignments (phone_number, user_id, service, country, rate, country_code) VALUES (?, ?, ?, ?, ?, ?)"
+        db(q, (n, c.from_user.id, srv, cntry, r_rate, cc_val), commit=True)
 
     cc_on = get_user_cc_status(c.from_user.id)
     rem_count = (db("SELECT COUNT(*) FROM stock WHERE service = ? AND country = ?", (srv, cntry), fetch="one") or [0])[0]
     
-    kb = [[InlineKeyboardButton(text=f"{'+' if cc_on else '📱'} {format_phone_display(n, cc_on)}", copy_text={"text": f"{'+' if cc_on else ''}{format_phone_display(n, cc_on)}"}, style="success")] for n in nums] + [
+    kb = [[InlineKeyboardButton(text=f"{'+' if cc_on else '📱'} {format_phone_display(n, cc_on, r_cc or '')}", copy_text={"text": f"{'+' if cc_on else ''}{format_phone_display(n, cc_on, r_cc or '')}"}, style="success")] for n, _, r_cc in rows] + [
         [InlineKeyboardButton(text="🔁 Change Number", callback_data=f"c_{srv}_{cntry}", style="primary"), InlineKeyboardButton(text="🌍 Change Country", callback_data=f"s_{srv}", style="primary")],
         [InlineKeyboardButton(text="🚀 Otp Group", url=OTP_GROUP_LINK, style="success")],
         [InlineKeyboardButton(text="🔙 Back", callback_data="cb_services_list", style="danger")]
@@ -401,7 +402,7 @@ async def toggle_cc(m: Message):
         [KeyboardButton(text="📊 STATUS", style="primary")]
     ], resize_keyboard=True, is_persistent=True)
     
-    await m.answer(f"✅ Country Code formatting is now <b>{'ON (+234...)`' if new_status == 1 else 'OFF (Local numbers without prefix)'}</b>", reply_markup=kb, parse_mode="HTML")
+    await m.answer(f"✅ Country Code formatting is now <b>{'ON (+234...)' if new_status == 1 else 'OFF (Local numbers without prefix)'}</b>", reply_markup=kb, parse_mode="HTML")
 
 @dp.message(F.text == "🔴 LIVE TRAFFIC")
 async def traffic_h(m: Message):
@@ -440,7 +441,7 @@ async def traffic_h(m: Message):
         for i in combined_rows[:5]
     ])
     await m.answer(txt if combined_rows else "No traffic.", reply_markup=main_menu(), parse_mode="HTML")
-    
+
 @dp.message(F.text == "💰 BALANCE")
 async def bal_h(m: Message):
     row = db("SELECT balance FROM balances WHERE user_id = ?", (m.from_user.id,), fetch="one")
@@ -492,13 +493,13 @@ async def process_incoming_otp(otp_identifier, phone, body, raw_otp=""):
     clean_num = re.sub(r"\D", "", str(phone))
     if not clean_num: return
 
-    row = await asyncio.to_thread(db, "SELECT user_id, service, country, rate FROM assignments WHERE phone_number = ?", (clean_num,), "one")
+    row = await asyncio.to_thread(db, "SELECT user_id, service, country, rate, country_code FROM assignments WHERE phone_number = ?", (clean_num,), "one")
     uid = row[0] if row else None
 
     if use_pg: await asyncio.to_thread(db, "INSERT INTO otp_logs (otp_identifier, user_id) VALUES (?, ?) ON CONFLICT (otp_identifier) DO NOTHING", (otp_identifier, uid), commit=True)
     else: await asyncio.to_thread(db, "INSERT OR IGNORE INTO otp_logs (otp_identifier, user_id) VALUES (?, ?)", (otp_identifier, uid), commit=True)
 
-    srv, cntry, rate = (row[1], row[2], row[3]) if row else ("OTP", "Service", DEFAULT_OTP_RATE)
+    srv, cntry, rate, r_cc = (row[1], row[2], row[3], row[4] if len(row) > 4 else "") if row else ("OTP", "Service", DEFAULT_OTP_RATE, "")
     grp_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📢 CHANNEL", url=BACKUP_GROUP_LINK, style="primary"), InlineKeyboardButton(text="💬 CHAT", url=DISCUSSION_GROUP_LINK, style="success")]])
     
     if TELEGRAM_GROUP_ID:
@@ -523,7 +524,7 @@ async def process_incoming_otp(otp_identifier, phone, body, raw_otp=""):
 
         try:
             cc_on = get_user_cc_status(uid)
-            disp_phone = format_phone_display(phone, cc_on)
+            disp_phone = format_phone_display(phone, cc_on, r_cc or "")
             prefix = "+" if cc_on else ""
             await bot.send_message(uid, f"🌐 <b>OTP Received ({srv} - {cntry})!</b>\n📱 <code>{html.escape(prefix + str(disp_phone))}</code>\n🔑 Code: <code>{html.escape(otp_code)}</code>", parse_mode="HTML")
         except Exception: pass
