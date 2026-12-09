@@ -49,8 +49,8 @@ def db(q, p=(), fetch=None, commit=False, executemany=False):
 
 use_pg = bool(DATABASE_URL and HAS_PSYCOPG2)
 init_queries = [
-    f"CREATE TABLE IF NOT EXISTS stock (id {'SERIAL' if use_pg else 'INTEGER PRIMARY KEY AUTOINCREMENT'} PRIMARY KEY, service TEXT, country TEXT, phone_number TEXT UNIQUE, rate REAL DEFAULT 0.003)",
-    f"CREATE TABLE IF NOT EXISTS assignments (phone_number TEXT PRIMARY KEY, user_id {'BIGINT' if use_pg else 'INTEGER'}, service TEXT, country TEXT, rate REAL DEFAULT 0.003)",
+    f"CREATE TABLE IF NOT EXISTS stock (id {'SERIAL' if use_pg else 'INTEGER PRIMARY KEY AUTOINCREMENT'} PRIMARY KEY, service TEXT, country TEXT, phone_number TEXT UNIQUE, rate REAL DEFAULT 0.003, country_code TEXT DEFAULT '')",
+    f"CREATE TABLE IF NOT EXISTS assignments (phone_number TEXT PRIMARY KEY, user_id {'BIGINT' if use_pg else 'INTEGER'}, service TEXT, country TEXT, rate REAL DEFAULT 0.003, country_code TEXT DEFAULT '')",
     f"CREATE TABLE IF NOT EXISTS balances (user_id {'BIGINT' if use_pg else 'INTEGER'} PRIMARY KEY, balance REAL)",
     f"CREATE TABLE IF NOT EXISTS referrals (user_id {'BIGINT' if use_pg else 'INTEGER'} PRIMARY KEY, referred_by {'BIGINT' if use_pg else 'INTEGER'}, otp_count INT DEFAULT 0, rewarded INT DEFAULT 0)",
     f"CREATE TABLE IF NOT EXISTS otp_logs (id {'SERIAL' if use_pg else 'INTEGER PRIMARY KEY AUTOINCREMENT'} PRIMARY KEY, otp_identifier TEXT UNIQUE, user_id {'BIGINT' if use_pg else 'INTEGER'}, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
@@ -61,6 +61,9 @@ init_queries = [
 for q in init_queries: db(q, commit=True)
 try: db("ALTER TABLE otp_logs ADD COLUMN IF NOT EXISTS otp_identifier TEXT UNIQUE;" if use_pg else "ALTER TABLE otp_logs ADD COLUMN otp_identifier TEXT UNIQUE;", commit=True)
 except Exception: pass
+for tbl in ("stock", "assignments"):
+    try: db(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS country_code TEXT DEFAULT '';" if use_pg else f"ALTER TABLE {tbl} ADD COLUMN country_code TEXT DEFAULT '';", commit=True)
+    except Exception: pass
 
 def get_min_withdrawal():
     row = db("SELECT value FROM bot_config WHERE key = 'min_withdrawal'", fetch="one")
@@ -178,8 +181,9 @@ async def process_upload_document(m: Message, state: FSMContext):
         return await m.answer(f"❌ Failed to download file: {e}")
 
     nums = [re.sub(r"\D", "", l) for l in content.splitlines() if re.sub(r"\D", "", l.strip())]
-    q = "INSERT INTO stock (service, country, rate, phone_number) VALUES (?, ?, ?, ?) ON CONFLICT (phone_number) DO NOTHING" if use_pg else "INSERT OR IGNORE INTO stock (service, country, rate, phone_number) VALUES (?, ?, ?, ?)"
-    params = [(srv, cntry, rate, n) for n in nums if len(n) >= 5]
+        q = "INSERT INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?) ON CONFLICT (phone_number) DO NOTHING" if use_pg else "INSERT OR IGNORE INTO stock (service, country, rate, phone_number, country_code) VALUES (?, ?, ?, ?, ?)"
+    cc_str = str(cc_len) if cc_len > 0 else ""
+    params = [(srv, cntry, rate, n, cc_str) for n in nums if len(n) >= 5]
     
     added = db(q, params, commit=True, executemany=True) or 0
     await m.answer(f"✅ Successfully added <b>{added}</b> number(s) from file for <b>{srv} ({cntry})</b> at ${rate:.4f} per OTP!", parse_mode="HTML")
