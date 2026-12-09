@@ -169,7 +169,7 @@ async def process_upload_details(m: Message, state: FSMContext):
 @dp.message(UploadFileState.waiting_for_file, F.document)
 async def process_upload_document(m: Message, state: FSMContext):
     if m.from_user.id != ADMIN_ID: return
-        data = await state.get_data()
+    data = await state.get_data()
     srv, cntry, rate, cc_len = data.get("srv"), data.get("cntry"), data.get("rate", DEFAULT_OTP_RATE), int(data.get("cc_len") or 0)
     await state.clear()
 
