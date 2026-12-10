@@ -1,4 +1,4 @@
-import os, re, html, sqlite3, asyncio, aiohttp, hashlib
+import os, re, html, sqlite3, asyncio, aiohttp, hashlib, hmac, base64
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from aiogram import Bot, Dispatcher, F
@@ -610,12 +610,20 @@ async def process_telegram_update(request: Request):
 @app.post("/webhook/{provider_name}")
 async def generic_webhook(provider_name: str, request: Request):
     try:
+        raw_body = await request.body()
+        sig_header = request.headers.get("X-IPRN-Signature", "").strip()
+
+        if provider_name.lower() == "iprn" and IPRN_WEBHOOK_SECRET and sig_header:
+            clean_sig = sig_header.replace("sha256=", "").strip()
+            expected_hex = hmac.new(IPRN_WEBHOOK_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
+            expected_b64 = base64.b64encode(hmac.new(IPRN_WEBHOOK_SECRET.encode(), raw_body, hashlib.sha256).digest()).decode()
+            if not (hmac.compare_digest(clean_sig.lower(), expected_hex.lower()) or hmac.compare_digest(sig_header, expected_b64)):
+                return {"status": "invalid signature"}
+
         data = await request.json()
-        # 1. Handle IPRN / provider challenge verification
         if "challenge" in data:
             return {"challenge": data["challenge"]}
 
-        # 2. Support nested IPRN payload (data.bni / data.message) + flat payloads
         payload = data.get("data") if isinstance(data.get("data"), dict) else data
         phone = str(payload.get("bni") or payload.get("destinationNumber") or payload.get("phone") or payload.get("number") or payload.get("b_number") or "")
         body = str(payload.get("message") or payload.get("messageBody") or payload.get("text") or payload.get("body") or "")
