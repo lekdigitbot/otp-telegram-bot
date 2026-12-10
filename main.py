@@ -611,16 +611,25 @@ async def process_telegram_update(request: Request):
 async def generic_webhook(provider_name: str, request: Request):
     try:
         data = await request.json()
-        phone = str(data.get("destinationNumber") or data.get("phone") or data.get("number") or data.get("b_number") or "")
-        body = str(data.get("messageBody") or data.get("message") or data.get("text") or data.get("body") or "")
-        raw_otp = str(data.get("otp") or data.get("code") or "")
+        # 1. Handle IPRN / provider challenge verification
+        if "challenge" in data:
+            return {"challenge": data["challenge"]}
+
+        # 2. Support nested IPRN payload (data.bni / data.message) + flat payloads
+        payload = data.get("data") if isinstance(data.get("data"), dict) else data
+        phone = str(payload.get("bni") or payload.get("destinationNumber") or payload.get("phone") or payload.get("number") or payload.get("b_number") or "")
+        body = str(payload.get("message") or payload.get("messageBody") or payload.get("text") or payload.get("body") or "")
+        raw_otp = str(payload.get("otp") or payload.get("code") or "")
+        event_id = str(data.get("event_id") or "")
+
         if phone and body:
-            unique_str = f"{provider_name.lower()}_{phone}_{body.strip()}"
+            unique_str = f"{provider_name.lower()}_{event_id}_{phone}_{body.strip()}" if event_id else f"{provider_name.lower()}_{phone}_{body.strip()}"
             mid = hashlib.md5(unique_str.encode()).hexdigest()
             await process_incoming_otp(otp_identifier=mid, phone=phone, body=body, raw_otp=raw_otp)
             return {"status": "success"}
-    except Exception: pass
-    return {"status": "error"}, 400
+    except Exception:
+        pass
+    return {"status": "ok"}
 
 @app.get("/")
 async def health_check(): return {"status": "bot is running"}
